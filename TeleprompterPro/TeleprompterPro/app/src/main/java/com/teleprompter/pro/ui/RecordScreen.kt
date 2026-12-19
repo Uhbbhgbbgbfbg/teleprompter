@@ -15,7 +15,7 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.FallbackStrategy
-import androidx.camera.video.MediaStoreOutputOptions
+import androidx.camera.video.FileOutputOptions
 import androidx.camera.video.Quality
 import androidx.camera.video.QualitySelector
 import androidx.camera.video.Recorder
@@ -86,10 +86,15 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.teleprompter.pro.app
+import com.teleprompter.pro.core.AudioBus
+import com.teleprompter.pro.core.AudioTee
 import com.teleprompter.pro.core.PrompterController
 import com.teleprompter.pro.core.ScriptText
 import com.teleprompter.pro.data.ScrollMode
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
+import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -139,10 +144,14 @@ fun RecordScreen(scriptId: Long, onBack: () -> Unit) {
     var showPrompter by remember { mutableStateOf(true) }
     var showSheet by remember { mutableStateOf(false) }
     var countdownJob by remember { mutableStateOf<Job?>(null) }
+    var tee by remember { mutableStateOf<AudioTee?>(null) }
 
     DisposableEffect(Unit) {
         view.keepScreenOn = true
+        AudioBus.external = true
         onDispose {
+            AudioBus.external = false
+            tee?.stop()
             view.keepScreenOn = false
             runCatching { recording?.stop() }
             runCatching { provider?.unbindAll() }
@@ -218,17 +227,12 @@ fun RecordScreen(scriptId: Long, onBack: () -> Unit) {
             return
         }
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val cv = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, "TP_$stamp")
-            put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
-            put(MediaStore.MediaColumns.RELATIVE_PATH, "Movies/Teleprompter")
-        }
-        val opts = MediaStoreOutputOptions.Builder(ctx.contentResolver, MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
-            .setContentValues(cv)
-            .build()
+        val vFile = File(ctx.cacheDir, "v_$stamp.mp4")
+        val aFile = File(ctx.cacheDir, "a_$stamp.m4a")
+        val opts = FileOutputOptions.Builder(vFile).build()
+        val t = AudioTee(aFile)
         recording = vc.output
             .prepareRecording(ctx, opts)
-            .withAudioEnabled()
             .start(ContextCompat.getMainExecutor(ctx)) { ev ->
                 when (ev) {
                     is VideoRecordEvent.Status -> elapsedNs = ev.recordingStats.recordedDurationNanos
@@ -237,15 +241,23 @@ fun RecordScreen(scriptId: Long, onBack: () -> Unit) {
                         recording = null
                         ctrl.playing = false
                         elapsedNs = 0L
-                        Toast.makeText(
-                            ctx,
-                            if (ev.hasError()) "Kayıt hatası (${ev.error})" else "Galeriye kaydedildi (Movies/Teleprompter)",
-                            Toast.LENGTH_LONG
-                        ).show()
+                        val err = ev.hasError() && !vFile.exists()
+                        scope.launch {
+                            val msg = withContext(Dispatchers.IO) {
+                                t.stop()
+                                if (err) { vFile.delete(); aFile.delete(); "Kayıt hatası (${ev.error})" }
+                                else runCatching { AudioTee.mergeToGallery(ctx, vFile, aFile, "TP_$stamp") }
+                                    .fold({ "Galeriye kaydedildi (Movies/Teleprompter)" }, { "Birleştirme hatası: ${it.message}" })
+                            }
+                            if (tee === t) tee = null
+                            Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
+                        }
                     }
                     else -> {}
                 }
             }
+        t.start()
+        tee = t
         rec = RecState.RECORDING
         ctrl.reset()
         ctrl.playing = true
@@ -280,10 +292,12 @@ fun RecordScreen(scriptId: Long, onBack: () -> Unit) {
     fun pauseOrResume() {
         if (rec == RecState.RECORDING) {
             recording?.pause()
+            tee?.paused = true
             rec = RecState.PAUSED
             ctrl.playing = false
         } else if (rec == RecState.PAUSED) {
             recording?.resume()
+            tee?.paused = false
             rec = RecState.RECORDING
             ctrl.playing = true
         }

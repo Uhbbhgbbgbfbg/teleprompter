@@ -25,6 +25,16 @@ jobs:
         with:
           gradle-version: "8.7"
 
+      - name: Download Vosk Turkish model
+        run: |
+          A=TeleprompterPro/TeleprompterPro/app/src/main/assets
+          mkdir -p "$A"
+          curl -fL -o /tmp/vosk.zip https://alphacephei.com/vosk/models/vosk-model-small-tr-0.3.zip
+          unzip -q /tmp/vosk.zip -d /tmp/vosk
+          rm -rf "$A/model-tr"
+          mv /tmp/vosk/vosk-model-small-tr-0.3 "$A/model-tr"
+          echo "tr-0.3-${GITHUB_RUN_ID}" > "$A/model-tr/uuid"
+
       - name: Build debug and release APK
         working-directory: TeleprompterPro/TeleprompterPro
         run: gradle assembleDebug assembleRelease --no-daemon --stacktrace

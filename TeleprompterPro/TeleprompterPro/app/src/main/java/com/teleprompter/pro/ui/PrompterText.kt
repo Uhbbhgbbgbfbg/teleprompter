@@ -109,7 +109,15 @@ fun PrompterText(
         val w = parsed.words[ctrl.voiceIndex.coerceIn(0, parsed.words.lastIndex)]
         val lay = holder.layouts[w.para]
         val off = if (lay != null) lay.getLineTop(lay.getLineForOffset(w.off)).toInt() else 0
-        list.animateScrollToItem(w.para, off)
+        val vis = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == w.para }
+        if (vis != null) {
+            val delta = (vis.offset + off).toFloat()
+            if (kotlin.math.abs(delta) > 1f) {
+                list.animateScrollBy(delta, androidx.compose.animation.core.tween(160, easing = androidx.compose.animation.core.LinearOutSlowInEasing))
+            }
+        } else {
+            list.scrollToItem(w.para, off)
+        }
     }
 
     LaunchedEffect(ctrl.resetTick) {
